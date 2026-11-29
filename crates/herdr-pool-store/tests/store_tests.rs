@@ -427,6 +427,78 @@ fn outbox_due_respects_next_retry_at() {
 }
 
 #[test]
+fn claim_for_delivery_is_exclusive_until_lease_expires() {
+    let (_tmp, dir) = state_dir();
+    let store = open_store("scope-claim", &dir);
+    let msgs = store.messages();
+    let now = 1_000_000i64;
+    let lease = now + 60_000;
+
+    let msg = msgs.send("ag_a", "ag_b", "claim me").expect("send");
+
+    // First claim wins; the row leaves the due set while leased.
+    assert!(msgs.claim_for_delivery(&msg.id, now, lease).expect("claim"));
+    assert!(msgs.outbox_due(now).expect("outbox").is_empty());
+    assert!(msgs.outbox_due(lease - 1).expect("outbox").is_empty());
+
+    // A second claimant (daemon vs CLI fast-path) loses while leased.
+    assert!(!msgs
+        .claim_for_delivery(&msg.id, now, lease)
+        .expect("re-claim"));
+
+    // After the lease the row is due and claimable again.
+    assert!(msgs
+        .claim_for_delivery(&msg.id, lease, lease + 60_000)
+        .expect("claim after lease"));
+
+    // Terminal states can never be claimed.
+    msgs.mark_delivered(&msg.id).expect("delivered");
+    assert!(!msgs
+        .claim_for_delivery(&msg.id, lease + 60_000, lease + 120_000)
+        .expect("claim delivered"));
+}
+
+#[test]
+fn claim_for_delivery_lease_is_overwritten_by_bookkeeping() {
+    let (_tmp, dir) = state_dir();
+    let store = open_store("scope-claim-bookkeeping", &dir);
+    let msgs = store.messages();
+    let now = 1_000_000i64;
+    let lease = now + 60_000;
+
+    // Delivered: lease cleared, row terminal for the outbox.
+    let delivered = msgs.send("ag_a", "ag_b", "delivered").expect("send");
+    assert!(msgs
+        .claim_for_delivery(&delivered.id, now, lease)
+        .expect("claim"));
+    msgs.mark_delivered(&delivered.id).expect("delivered");
+    let row = msgs.message(&delivered.id).expect("get").expect("row");
+    assert_eq!(row.next_retry_at, None);
+
+    // Deferred: bookkeeping replaces the lease with the defer schedule.
+    let deferred = msgs.send("ag_a", "ag_b", "deferred").expect("send");
+    assert!(msgs
+        .claim_for_delivery(&deferred.id, now, lease)
+        .expect("claim"));
+    msgs.defer(&deferred.id, Some(now + 15_000)).expect("defer");
+    let row = msgs.message(&deferred.id).expect("get").expect("row");
+    assert_eq!(row.next_retry_at, Some(now + 15_000));
+    assert!(!msgs
+        .claim_for_delivery(&deferred.id, now, lease)
+        .expect("claim while deferred"));
+
+    // Failed: bookkeeping replaces the lease with the retry schedule.
+    let failed = msgs.send("ag_a", "ag_b", "failed").expect("send");
+    assert!(msgs
+        .claim_for_delivery(&failed.id, now, lease)
+        .expect("claim"));
+    msgs.record_failure(&failed.id, Some(now + 5_000))
+        .expect("fail");
+    let row = msgs.message(&failed.id).expect("get").expect("row");
+    assert_eq!(row.next_retry_at, Some(now + 5_000));
+}
+
+#[test]
 fn unanswered_delivered_lists_stale_unreplied_mail() {
     let (_tmp, dir) = state_dir();
     let store = open_store("scope-nudge", &dir);

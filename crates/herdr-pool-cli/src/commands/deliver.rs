@@ -8,7 +8,9 @@
 
 use herdr_pool_core::PoolContext;
 use herdr_pool_store::{AgentRecord, Message};
-use herdr_router::delivery::{retry_delay, BLOCKED_BACKOFF, NOT_READY_BACKOFF};
+use herdr_router::delivery::{
+    retry_delay, BLOCKED_BACKOFF, DELIVERY_CLAIM_LEASE, NOT_READY_BACKOFF,
+};
 use herdr_router::envelope::message_envelope;
 use herdr_runtime::{DeferReason, SendOutcome};
 
@@ -56,6 +58,18 @@ pub fn deliver(
     // reuse `herdr_router::envelope::message_envelope` verbatim so CLI and
     // daemon deliveries are byte-identical.
     let text = message_envelope(msg, Some(sender));
+
+    // Claim the delivery lease before prompting: the row is still `due`
+    // for the daemon's outbox sweep while `agent.prompt` is in flight,
+    // and without the claim both sides would submit the prompt — the
+    // recipient sees the envelope twice. The daemon's worker applies the
+    // same claim; whoever loses skips the prompt entirely.
+    let now = now_millis();
+    let lease_until = now + DELIVERY_CLAIM_LEASE.as_millis() as i64;
+    if !messages.claim_for_delivery(&msg.id, now, lease_until)? {
+        tracing::debug!(message = %msg.id, "delivery already claimed; skipping prompt");
+        return Ok(messages.message(&msg.id)?.unwrap_or_else(|| msg.clone()));
+    }
 
     let runtime = ctx.runtime()?;
     match runtime.send_prompt(&target, &text) {

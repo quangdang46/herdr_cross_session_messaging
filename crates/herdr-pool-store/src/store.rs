@@ -686,6 +686,36 @@ impl<'a> MessageStore<'a> {
         )
     }
 
+    /// Atomically claim a due message for an in-flight delivery attempt.
+    ///
+    /// Sets `next_retry_at = lease_until` — pushing the row out of
+    /// [`Self::outbox_due`] — but ONLY when the row is currently due
+    /// (`pending`/`failed` with `next_retry_at` NULL or <= `now_millis`).
+    /// The single-statement predicate makes the claim exclusive across
+    /// connections: the CLI fast-path and the router daemon (or two CLI
+    /// processes) cannot both win, which is what prevents duplicate
+    /// `agent.prompt` submissions.
+    ///
+    /// Every post-claim bookkeeping call ([`Self::mark_delivered`],
+    /// [`Self::record_failure`], [`Self::defer`], [`Self::dead_letter`]
+    /// via `record_failure`) overwrites `next_retry_at`, so the lease
+    /// never leaks past a completed attempt. If the claimant crashes
+    /// mid-prompt the row becomes due again at `lease_until` — the
+    /// usual at-least-once trade-off.
+    ///
+    /// Returns `true` when this caller holds the claim.
+    #[tracing::instrument(skip_all, name = "store.query", level = "debug", fields(scope_key = %self.pool.scope_key()))]
+    pub fn claim_for_delivery(&self, id: &str, now_millis: i64, lease_until: i64) -> Result<bool> {
+        let conn = self.pool.conn();
+        let changed = conn.execute(
+            "UPDATE messages SET next_retry_at = ?1 \
+             WHERE id = ?2 AND status IN ('pending', 'failed') \
+               AND (next_retry_at IS NULL OR next_retry_at <= ?3)",
+            params![lease_until, id, now_millis],
+        )?;
+        Ok(changed == 1)
+    }
+
     /// failed|dead|pending -> pending. The explicit retry path: clears the
     /// failure/defer schedule so the next `outbox_due` sweep picks the
     /// message up. On an already-`pending` row this is a no-op status-wise —

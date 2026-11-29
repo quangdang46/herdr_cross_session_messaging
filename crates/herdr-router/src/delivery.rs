@@ -63,6 +63,11 @@ pub const BLOCKED_NOTIFY_INTERVAL: Duration = Duration::from_secs(120);
 pub const BLOCKED_SNAPSHOT_LINES: u32 = 30;
 /// How often the worker sweeps the outbox when idle.
 pub const DEFAULT_POLL_INTERVAL: Duration = Duration::from_secs(1);
+/// Delivery-claim lease: how long a claimed message stays out of
+/// `outbox_due` while its `agent.prompt` is in flight. Must comfortably
+/// exceed the worst-case prompt round-trip; on expiry the row is simply
+/// retried (at-least-once semantics are preserved).
+pub const DELIVERY_CLAIM_LEASE: Duration = Duration::from_secs(60);
 
 /// Exponential backoff schedule (pure, no jitter):
 /// `min(BASE * 2^attempts, CAP)` where `attempts` is the count of failures
@@ -251,6 +256,20 @@ impl DeliveryWorker {
 
     /// Deliver one message: resolve recipient → prompt → record outcome.
     fn deliver(&self, pool: &PoolStore, messages: &MessageStore<'_>, msg: &Message) -> Result<()> {
+        // Claim before prompting. `outbox_due` only filters on
+        // status/`next_retry_at`, and the CLI fast-path (`send`/`reply`)
+        // prompts while the row is still due — without this lease both
+        // sides would submit `agent.prompt` and the recipient sees the
+        // envelope twice. Every outcome path below overwrites
+        // `next_retry_at`, so the lease never outlives the attempt.
+        let now = now_millis();
+        let lease_until = now + DELIVERY_CLAIM_LEASE.as_millis() as i64;
+        if !messages.claim_for_delivery(&msg.id, now, lease_until)? {
+            // Another deliverer holds the claim (or the row already left
+            // the due set) — skip; it owns the bookkeeping.
+            return Ok(());
+        }
+
         let registry = pool.registry();
         let recipient = match registry.get_agent(&msg.to_agent)? {
             Some(recipient) => recipient,
