@@ -229,6 +229,25 @@ impl NudgeManager {
         let Some(target) = prompt_target(&recipient) else {
             return false;
         };
+        // Registry status can lag the live agent by an event or two — an
+        // agent that just went `working` still reads `idle` here, and the
+        // reminder would cancel its turn. Re-check the freshest record
+        // before spending a prompt on it.
+        match self.runtime.get_agent(&target) {
+            Ok(agent)
+                if matches!(
+                    agent.status,
+                    herdr_runtime::RuntimeStatus::Idle | herdr_runtime::RuntimeStatus::Done
+                ) => {}
+            Ok(agent) => {
+                tracing::debug!(message = %msg.id, status = %agent.status, "nudge skipped: recipient no longer idle");
+                return false;
+            }
+            Err(err) => {
+                tracing::debug!(message = %msg.id, error = %err, "nudge skipped: recipient lookup failed");
+                return false;
+            }
+        }
         let sender = registry.get_agent(&msg.from_agent).ok().flatten();
 
         match self
