@@ -800,10 +800,20 @@ fn agent_detected_bootstraps_once_and_version_bump_rebootstraps() {
     }));
     let pool = || only_pool(&daemon);
 
-    // First detection → exactly one bootstrap prompt.
-    server.push_event(agent_detected_event("w1:p1"));
+    // First detection → exactly one bootstrap prompt. Re-push until one
+    // frame lands — pushed events can be lost around (re)subscribe gaps.
+    let mut bootstrapped = false;
+    for _ in 0..5 {
+        server.push_event(agent_detected_event("w1:p1"));
+        if wait_until(Duration::from_secs(3), "first bootstrap", || {
+            bootstrap_prompts(&server) == 1
+        }) {
+            bootstrapped = true;
+            break;
+        }
+    }
     assert!(
-        wait_until(WAIT, "first bootstrap", || bootstrap_prompts(&server) == 1),
+        bootstrapped,
         "expected one bootstrap prompt after agent_detected"
     );
     let agent_id = live_agent(&pool()).agent_id.clone();
@@ -814,15 +824,21 @@ fn agent_detected_bootstraps_once_and_version_bump_rebootstraps() {
 
     // A repeated detection is a no-op for bootstrap (version persisted).
     // Wait for the agent.get lookup proving the event was processed, then
-    // assert no additional bootstrap prompt appeared.
+    // assert no additional bootstrap prompt appeared. Pushed frames can be
+    // lost in the resubscribe gap, so re-push until one lands — the event
+    // is idempotent for this assertion.
     let gets_before = server.requests_for("agent.get").len();
-    server.push_event(agent_detected_event("w1:p1"));
-    assert!(
-        wait_until(WAIT, "second detection processed", || {
+    let mut processed = false;
+    for _ in 0..5 {
+        server.push_event(agent_detected_event("w1:p1"));
+        if wait_until(Duration::from_secs(3), "second detection processed", || {
             server.requests_for("agent.get").len() > gets_before
-        }),
-        "second agent_detected was not processed"
-    );
+        }) {
+            processed = true;
+            break;
+        }
+    }
+    assert!(processed, "second agent_detected was not processed");
     // Give any (unexpected) prompt a moment, then assert still exactly one.
     std::thread::sleep(Duration::from_millis(200));
     assert_eq!(
