@@ -168,15 +168,38 @@ fn bootstrap_prompts(server: &FakeHerdr) -> usize {
 
 /// The single pool store across all scopes (tests use one scope).
 fn only_pool(daemon: &Daemon) -> Arc<PoolStore> {
-    let pools = daemon.pools().all();
-    assert_eq!(pools.len(), 1, "expected exactly one scope pool");
-    Arc::clone(&pools[0])
+    // Pools open lazily on first registration — poll like `live_agent`.
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let pools = daemon.pools().all();
+        if pools.len() == 1 {
+            return Arc::clone(&pools[0]);
+        }
+        assert!(
+            Instant::now() < deadline,
+            "expected exactly one scope pool, got {}",
+            pools.len()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 fn live_agent(pool: &PoolStore) -> AgentRecord {
-    let agents = pool.registry().list_agents(true).unwrap();
-    assert_eq!(agents.len(), 1, "expected exactly one registry record");
-    agents.into_iter().next().unwrap()
+    // Registry sync can lag the events.subscribe request the tests wait
+    // for — poll briefly instead of asserting on the first snapshot.
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let agents = pool.registry().list_agents(true).unwrap();
+        if agents.len() == 1 {
+            return agents.into_iter().next().unwrap();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "expected exactly one registry record, got {}",
+            agents.len()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 fn pane_moved_event(new_pane: &str, term: &str, cwd: &std::path::Path) -> Value {
