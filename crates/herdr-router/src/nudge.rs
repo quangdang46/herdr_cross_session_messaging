@@ -29,7 +29,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use herdr_pool_store::{AgentRecord, Message, STATUS_OFFLINE};
+use herdr_pool_store::{AgentRecord, Message};
 use herdr_runtime::{AgentRuntime, SendOutcome};
 
 use crate::envelope::nudge_envelope;
@@ -214,10 +214,16 @@ impl NudgeManager {
             Ok(Some(r)) => r,
             _ => return false,
         };
-        if recipient.status == STATUS_OFFLINE
-            || !recipient.interactive_ready
-            || recipient.launch_pending
-        {
+        // Only nudge an agent that is actually at the prompt. A `working`
+        // recipient accepts `agent.prompt` as a new user turn — the reminder
+        // cancels its in-flight work and re-spawns it (the "nudge storm" the
+        // sweep exists to avoid, not cause). `done` counts as
+        // idle-awaiting-user and is safe to prompt; `blocked`, `unknown`,
+        // and `offline` all fail the match.
+        if !matches!(recipient.status.as_str(), "idle" | "done") {
+            return false;
+        }
+        if !recipient.interactive_ready || recipient.launch_pending {
             return false;
         }
         let Some(target) = prompt_target(&recipient) else {
