@@ -163,10 +163,10 @@ impl DeliveryWorker {
         self
     }
 
-    /// Override the nudge sweep timings (tests).
-    pub fn with_nudge_timings(mut self, after: Duration, repeat: Duration) -> Self {
+    /// Override the nudge sweep threshold (tests).
+    pub fn with_nudge_timings(mut self, after: Duration) -> Self {
         self.nudge = NudgeManager::new(Arc::clone(&self.runtime), Arc::clone(&self.pools))
-            .with_timings(after, repeat);
+            .with_timings(after);
         self
     }
 

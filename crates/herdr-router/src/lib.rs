@@ -51,7 +51,7 @@ pub use envelope::{
 };
 pub use error::{Result, RouterError};
 pub use events::{static_subscriptions, subscriptions_for};
-pub use nudge::{NudgeManager, NUDGE_AFTER, NUDGE_REPEAT, NUDGE_SCAN_INTERVAL};
+pub use nudge::{NudgeManager, NUDGE_AFTER, NUDGE_SCAN_INTERVAL};
 pub use pools::Pools;
 pub use registry_sync::{run_tick, Bootstrapper, Notify, RegistrySync, SyncOutcome};
 pub use rescue::{

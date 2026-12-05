@@ -224,8 +224,9 @@ JSON: `{name, version, skill_version}`.
 - The router daemon periodically sends a `[herdr-pool] reminder` prompt to
   agents whose delivered message has gone unanswered for ~10 minutes — a
   gentle nudge to proactively continue the conversation, never a stored
-  pool message. Disable with `HERDR_POOL_NUDGE=0`; tune the threshold with
-  `HERDR_POOL_NUDGE_MINUTES`.
+  pool message. At most one reminder per message (persisted); a reminder is
+  a fresh agent turn, so it never repeats. Disable with `HERDR_POOL_NUDGE=0`;
+  tune the threshold with `HERDR_POOL_NUDGE_MINUTES`.
 - Prefer `--json` whenever you will parse output; the human format may change.
 - All commands are scope-local by construction; there is no flag to escape
   the project scope.

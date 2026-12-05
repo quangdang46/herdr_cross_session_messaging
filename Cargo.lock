@@ -419,6 +419,7 @@ dependencies = [
  "herdr-protocol",
  "herdr-runtime",
  "herdr-testkit",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
