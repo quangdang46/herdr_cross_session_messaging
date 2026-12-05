@@ -788,6 +788,23 @@ impl<'a> Bootstrapper<'a> {
             tracing::debug!(agent = %record.agent_id, "bootstrap skipped: no target");
             return;
         };
+        // An `agent.prompt` pastes text and presses Enter. If the agent is
+        // mid-command (e.g. the user typed `opencode models`), pasting here
+        // corrupts that input and makes the bootstrap land late. Wait for a
+        // quiet composer instead of burning an attempt.
+        match self.runtime.read_agent(&target, 6) {
+            Ok(text) if crate::nudge::composer_busy(&text) => {
+                self.attempts.remove(&record.agent_id);
+                tracing::debug!(agent = %record.agent_id, "bootstrap deferred: composer in use");
+                return;
+            }
+            Ok(_) => {}
+            Err(err) => {
+                self.attempts.remove(&record.agent_id);
+                tracing::debug!(agent = %record.agent_id, error = %err, "bootstrap deferred: composer read failed");
+                return;
+            }
+        }
 
         match self.runtime.send_prompt(&target, bootstrap_text()) {
             Ok(SendOutcome::Delivered { .. }) => {

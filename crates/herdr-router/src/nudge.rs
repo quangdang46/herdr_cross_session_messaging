@@ -219,6 +219,21 @@ impl NudgeManager {
                 return false;
             }
         }
+        // `idle` also covers "user is typing a command" — an `agent.prompt`
+        // pastes into that composer and presses Enter, landing the reminder
+        // in the middle of what they typed. Check the live composer before
+        // spending a prompt; a non-empty input line means hands on keyboard.
+        match self.runtime.read_agent(&target, 6) {
+            Ok(text) if composer_busy(&text) => {
+                tracing::debug!(message = %msg.id, "nudge skipped: recipient composer is in use");
+                return false;
+            }
+            Ok(_) => {}
+            Err(err) => {
+                tracing::debug!(message = %msg.id, error = %err, "nudge skipped: composer read failed");
+                return false;
+            }
+        }
         let sender = registry.get_agent(&msg.from_agent).ok().flatten();
 
         match self
@@ -251,6 +266,20 @@ impl NudgeManager {
             }
         }
     }
+}
+
+/// Detect a non-empty composer line in a recent TUI snapshot. Claude and
+/// Codex render input after a `❯` (or `>`) prompt marker; the marker alone
+/// means an empty, safe-to-prompt composer. Restrict to the last few lines
+/// so transcript text containing the marker cannot trigger a false positive.
+pub(crate) fn composer_busy(recent: &str) -> bool {
+    recent.lines().rev().take(6).any(|line| {
+        line.find(['❯', '>']).is_some_and(|pos| {
+            line[pos + '❯'.len_utf8()..]
+                .chars()
+                .any(|c| !c.is_whitespace())
+        })
+    })
 }
 
 /// Newest message per `(thread_id, to_agent)` — older unanswered mail in
@@ -298,6 +327,7 @@ mod tests {
     struct PromptSpy {
         sent: AtomicUsize,
         agent: RuntimeAgent,
+        screen: std::sync::Mutex<String>,
     }
 
     impl AgentRuntime for PromptSpy {
@@ -329,7 +359,11 @@ mod tests {
         }
 
         fn read_agent(&self, _handle: &str, _lines: u32) -> Result<String, RuntimeError> {
-            Ok(String::new())
+            Ok(self
+                .screen
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone())
         }
 
         fn send_keys(&self, _handle: &str, _keys: &[String]) -> Result<(), RuntimeError> {
@@ -370,6 +404,13 @@ mod tests {
     }
 
     #[test]
+    fn composer_busy_detects_typed_input_but_not_empty_prompt() {
+        assert!(!composer_busy("────\n❯\n────\n  shell:main"));
+        assert!(composer_busy("────\n❯ opencode models\n────\n  shell:main"));
+        assert!(composer_busy("────\n> hi\n────"));
+    }
+
+    #[test]
     fn latest_per_thread_keeps_newest_per_recipient() {
         let msgs = vec![
             msg("msg_1", Some("th_1"), "ag_a", "ag_b", 100),
@@ -395,6 +436,7 @@ mod tests {
         let now = now_millis();
         let spy = Arc::new(PromptSpy {
             sent: AtomicUsize::new(0),
+            screen: std::sync::Mutex::new(String::new()),
             agent: RuntimeAgent {
                 handle: "w1:p1".into(),
                 terminal_id: None,
