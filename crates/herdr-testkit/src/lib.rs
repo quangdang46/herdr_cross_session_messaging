@@ -678,8 +678,17 @@ fn handle_connection(inner: Arc<Inner>, stream: std::os::unix::net::UnixStream) 
                 return;
             }
             Outcome::RespondAndHold(result) => {
+                // Register *before* acking: the client unblocks on the ack
+                // and may push immediately, so registering afterwards races
+                // the first push and drops it (CI flakes).
+                register_conn(
+                    &inner,
+                    writer.clone(),
+                    shutdown,
+                    ConnKind::Subscription,
+                    None,
+                );
                 let _ = send_response(&writer, &id, result);
-                register_conn(&inner, writer, shutdown, ConnKind::Subscription, None);
                 return;
             }
         }
