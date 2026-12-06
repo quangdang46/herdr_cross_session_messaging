@@ -5,7 +5,19 @@ All notable changes to this project are documented here. The format follows
 [SemVer](https://semver.org/). All workspace crates share one version
 (`workspace.package.version`).
 
-## [Unreleased]
+## [0.2.7] - 2026-12-06
+
+### Fixed
+
+- Unanswered-message reminders are sent at most once per message, ever
+  (persisted in `message_nudges`), instead of repeating every 30 minutes —
+  every reminder starts a fresh agent turn and re-created the unanswered
+  conversation it was meant to close.
+- Bootstrap prompts and reminders no longer paste into a composer that has
+  a half-typed command: the router reads the recipient's recent TUI output
+  and skips the prompt when an input line is non-empty, without consuming
+  the bootstrap attempt budget.
+
 
 ### Added
 
